@@ -62,31 +62,31 @@ jobs:
           rm -f package/thirdparty/vantage/Makefile
           ls package/thirdparty/vantage
           ./scripts/feeds install -a
-          ./scripts/feeds list | grep -E 'ucode-mod-(nl80211|rtnl|uloop)|rpcd-mod-(iwinfo|ucode)' || true
+          ./scripts/feeds list 2>/dev/null | grep -E 'ucode-mod-(nl80211|rtnl|uloop)|rpcd-mod-(iwinfo|ucode)' || true
 
       - name: Configure target and package set
         run: |
           set -eux
           cd openwrt
           cat > .config <<'EOF'
-CONFIG_TARGET_zte=y
-CONFIG_TARGET_zte_zx279133=y
-CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
-CONFIG_PACKAGE_mwan3=y
-CONFIG_PACKAGE_luci-app-mwan3=y
-CONFIG_PACKAGE_luci-i18n-mwan3-zh-cn=y
-CONFIG_PACKAGE_luci-app-upnp=y
-CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
-CONFIG_PACKAGE_miniupnpd-nftables=y
-CONFIG_PACKAGE_miniupnpd-iptables=n
-CONFIG_PACKAGE_nftables=y
-CONFIG_PACKAGE_luci-theme-vantage=y
-CONFIG_PACKAGE_luci-app-vantage=y
-CONFIG_PACKAGE_luci-app-vantage-aps=y
-CONFIG_PACKAGE_luci-app-vantage-traffic=y
-CONFIG_IPV6=y
-CONFIG_DEBUG_INFO=n
-EOF
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+          CONFIG_PACKAGE_mwan3=y
+          CONFIG_PACKAGE_luci-app-mwan3=y
+          CONFIG_PACKAGE_luci-i18n-mwan3-zh-cn=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+          CONFIG_PACKAGE_miniupnpd-nftables=y
+          CONFIG_PACKAGE_miniupnpd-iptables=n
+          CONFIG_PACKAGE_nftables=y
+          CONFIG_PACKAGE_luci-theme-vantage=y
+          CONFIG_PACKAGE_luci-app-vantage=y
+          CONFIG_PACKAGE_luci-app-vantage-aps=y
+          CONFIG_PACKAGE_luci-app-vantage-traffic=y
+          CONFIG_IPV6=y
+          CONFIG_DEBUG_INFO=n
+          EOF
           make defconfig
           echo '=== selected ==='
           grep -E '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3|luci-app-upnp|miniupnpd[^=]*|nftables|firewall4|luci-theme-vantage|luci-app-vantage.*|rpcd-mod-iwinfo|rpcd-mod-ucode|ucode-mod-(nl80211|rtnl|uloop))=' .config | sort
