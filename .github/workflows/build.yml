@@ -1,4 +1,4 @@
-name: ZWRT F7005MV3 (nftables mwan3 + UPnP + Vantage theme)
+name: ZWRT F7005MV3 (nft mwan3 + UPnP + Vantage full)
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -46,55 +46,54 @@ jobs:
           git rev-parse HEAD > ../zwrt-src-commit.txt
           echo "$BRANCH" > ../zwrt-src-branch.txt
 
-      - name: Replace feeds mwan3 with nftables port + add Vantage theme + install feeds
+      - name: Swap in nft mwan3, add Vantage suite, install feeds
         run: |
           set -eux
           cd openwrt
           ./scripts/feeds update -a
-          # drop the old iptables/2.12.x mwan3 from the official feeds
           ./scripts/feeds uninstall mwan3 luci-app-mwan3 || true
           rm -rf feeds/packages/net/mwan3 feeds/luci/applications/luci-app-mwan3
           git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/mwan3.git package/thirdparty/mwan3
           git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/luci-app-mwan3.git package/thirdparty/luci-app-mwan3
-          # FIX: the luci app Makefile uses 'include ../../luci.mk', which only resolves
-          # from feeds/luci/applications/<app>; under package/thirdparty it must point at the feed
           sed -i 's#include ../../luci.mk#include $(TOPDIR)/feeds/luci/luci.mk#' package/thirdparty/luci-app-mwan3/Makefile
           grep -n 'luci.mk' package/thirdparty/luci-app-mwan3/Makefile
-          # Vantage theme (anothaDev), upstream repo layout: one dir per package
           rm -rf feeds/luci/themes/luci-theme-vantage package/thirdparty/vantage
           git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage.git package/thirdparty/vantage
+          rm -f package/thirdparty/vantage/Makefile
           ls package/thirdparty/vantage
           ./scripts/feeds install -a
+          ./scripts/feeds list | grep -E 'ucode-mod-(nl80211|rtnl|uloop)|rpcd-mod-(iwinfo|ucode)' || true
 
-      - name: Configure target + packages
+      - name: Configure target and package set
         run: |
           set -eux
           cd openwrt
           cat > .config <<'EOF'
-          CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
-          CONFIG_PACKAGE_mwan3=y
-          CONFIG_PACKAGE_luci-app-mwan3=y
-          CONFIG_PACKAGE_luci-i18n-mwan3-zh-cn=y
-          CONFIG_PACKAGE_luci-app-upnp=y
-          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
-          CONFIG_PACKAGE_miniupnpd-nftables=y
-          CONFIG_PACKAGE_miniupnpd-iptables=n
-          CONFIG_PACKAGE_nftables=y
-          CONFIG_PACKAGE_luci-theme-vantage=y
-          CONFIG_IPV6=y
-          CONFIG_DEBUG_INFO=n
-          EOF
+CONFIG_TARGET_zte=y
+CONFIG_TARGET_zte_zx279133=y
+CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+CONFIG_PACKAGE_mwan3=y
+CONFIG_PACKAGE_luci-app-mwan3=y
+CONFIG_PACKAGE_luci-i18n-mwan3-zh-cn=y
+CONFIG_PACKAGE_luci-app-upnp=y
+CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+CONFIG_PACKAGE_miniupnpd-nftables=y
+CONFIG_PACKAGE_miniupnpd-iptables=n
+CONFIG_PACKAGE_nftables=y
+CONFIG_PACKAGE_luci-theme-vantage=y
+CONFIG_PACKAGE_luci-app-vantage=y
+CONFIG_PACKAGE_luci-app-vantage-aps=y
+CONFIG_PACKAGE_luci-app-vantage-traffic=y
+CONFIG_IPV6=y
+CONFIG_DEBUG_INFO=n
+EOF
           make defconfig
-          echo '=== selected packages ==='
-          grep -E '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3|luci-i18n-mwan3|luci-app-upnp|luci-i18n-upnp|miniupnpd[^=]*|nftables|firewall4|ucode|kmod-nft-core|luci-theme-[^=]*)=' .config | sort
-          grep -q '^CONFIG_PACKAGE_mwan3=y' .config || { echo 'ERROR: mwan3 not enabled'; exit 1; }
-          grep -q '^CONFIG_PACKAGE_luci-app-mwan3=y' .config || { echo 'ERROR: luci-app-mwan3 not enabled'; exit 1; }
-          grep -q '^CONFIG_PACKAGE_miniupnpd-nftables=y' .config || { echo 'ERROR: miniupnpd-nftables not enabled'; exit 1; }
-          grep -q '^CONFIG_PACKAGE_luci-app-upnp=y' .config || { echo 'ERROR: luci-app-upnp not enabled'; exit 1; }
-          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y' .config || { echo 'ERROR: luci-theme-vantage not enabled'; exit 1; }
-          if grep -q '^CONFIG_PACKAGE_miniupnpd-iptables=y' .config; then echo 'ERROR: iptables variant selected'; exit 1; fi
+          echo '=== selected ==='
+          grep -E '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3|luci-app-upnp|miniupnpd[^=]*|nftables|firewall4|luci-theme-vantage|luci-app-vantage.*|rpcd-mod-iwinfo|rpcd-mod-ucode|ucode-mod-(nl80211|rtnl|uloop))=' .config | sort
+          for p in mwan3 luci-app-mwan3 luci-app-upnp miniupnpd-nftables nftables luci-theme-vantage luci-app-vantage luci-app-vantage-aps luci-app-vantage-traffic; do
+            grep -q "^CONFIG_PACKAGE_$p=y" .config || { echo "ERROR: $p not enabled after defconfig"; exit 1; }
+          done
+          if grep -q '^CONFIG_PACKAGE_miniupnpd-iptables=y' .config; then echo 'ERROR: iptables upnp variant selected'; exit 1; fi
           cp .config ../build.config
 
       - name: Download sources
@@ -116,8 +115,8 @@ jobs:
           ls -l bin/targets/zte/zx279133/
           MANIFEST=$(ls bin/targets/zte/zx279133/*.manifest | head -n1)
           echo "manifest: $MANIFEST"
-          grep -E '^(mwan3|luci-app-mwan3|miniupnpd-nftables|luci-app-upnp|firewall4|nftables|kmod-nft-core|luci-theme-vantage)' "$MANIFEST" || true
-          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4 luci-theme-vantage; do
+          grep -E '^(mwan3|luci-app-mwan3|miniupnpd-nftables|luci-app-upnp|firewall4|nftables|luci-theme-vantage|luci-app-vantage)' "$MANIFEST" || true
+          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4 luci-theme-vantage luci-app-vantage luci-app-vantage-aps luci-app-vantage-traffic; do
             grep -q "^$p " "$MANIFEST" || { echo "ERROR: $p missing from image"; exit 1; }
           done
           if grep -q '^miniupnpd-iptables ' "$MANIFEST"; then echo 'ERROR: iptables upnp variant in image'; exit 1; fi
@@ -131,14 +130,14 @@ jobs:
           set -eux
           BRANCH=$(cat zwrt-src-branch.txt)
           SHA=$(cat zwrt-src-commit.txt)
-          TAG="f7005mv3-mwan3-upnp-vantage-${BRANCH}-$(date +%Y%m%d)-${{ github.run_number }}"
-          NOTES=$(printf 'ZWRT F7005MV3 + nftables mwan3 3.6.12 + UPnP (miniupnpd-nftables) + Vantage theme\nsource branch: %s\nsource commit: %s\nrun: %s\n' \
-            "$BRANCH" "$SHA" "${{ github.run_id }}")
+          TAG="f7005mv3-vantage-${BRANCH}-$(date +%Y%m%d)-${{ github.run_number }}"
+          NOTES=$(printf 'ZWRT F7005MV3 (ZX279133, 16MB kernel/UBI)\n- nftables mwan3 3.6.12 (dl12345 openwrt-25.12)\n- UPnP: miniupnpd-nftables (iptables variant excluded)\n- Vantage suite: theme + dashboard + aps + traffic\n- firewall4 + nftables 1.1.6\nsource: %s@%s\nrun: %s\n' "$BRANCH" "$SHA" "${{ github.run_id }}")
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --title "$TAG" \
             --notes "$NOTES" \
             openwrt/bin/targets/zte/zx279133/*.bin \
+            openwrt/bin/targets/zte/zx279133/*.manifest \
             openwrt/bin/targets/zte/zx279133/sha256sums \
             openwrt/firmware.sha256 \
             build.config \
