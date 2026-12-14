@@ -3,6 +3,11 @@ name: ZWRT F7005MV3 (nftables mwan3 + UPnP)
 on:
   push:
   workflow_dispatch:
+    inputs:
+      zwrt_branch:
+        description: 'ZWRT source branch (master or next)'
+        required: false
+        default: 'next'
 
 permissions:
   contents: write
@@ -32,10 +37,14 @@ jobs:
 
       - name: Fetch ZWRT source
         run: |
-          git clone --depth 1 --branch master https://github.com/fxfall/ZWRT.git openwrt
+          BRANCH="${{ inputs.zwrt_branch }}"
+          if [ -z "$BRANCH" ]; then BRANCH="next"; fi
+          echo "ZWRT branch: $BRANCH"
+          git clone --depth 1 --branch "$BRANCH" https://github.com/fxfall/ZWRT.git openwrt
           cd openwrt
           git log -1 --format='%H %ci %s'
           git rev-parse HEAD > ../zwrt-src-commit.txt
+          echo "$BRANCH" > ../zwrt-src-branch.txt
 
       - name: Replace feeds mwan3 with nftables port + install feeds
         run: |
@@ -116,9 +125,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          TAG="f7005mv3-mwan3-upnp-$(date +%Y%m%d)-${{ github.run_number }}"
-          NOTES=$(printf 'ZWRT F7005MV3 (%s) + nftables mwan3 3.6.12 + UPnP (miniupnpd-nftables)\nsource commit: %s\nrun: %s\n' \
-            "$(cat zwrt-src-commit.txt)" "" "${{ github.run_id }}")
+          BRANCH=$(cat zwrt-src-branch.txt)
+          SHA=$(cat zwrt-src-commit.txt)
+          TAG="f7005mv3-mwan3-upnp-${BRANCH}-$(date +%Y%m%d)-${{ github.run_number }}"
+          NOTES=$(printf 'ZWRT F7005MV3 + nftables mwan3 3.6.12 + UPnP (miniupnpd-nftables)\nsource branch: %s\nsource commit: %s\nrun: %s\n' \
+            "$BRANCH" "$SHA" "${{ github.run_id }}")
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --title "$TAG" \
