@@ -1,4 +1,4 @@
-name: ZWRT F7005MV3 (nftables mwan3 + UPnP)
+name: ZWRT F7005MV3 (nftables mwan3 + UPnP + Vantage theme)
 
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
           git rev-parse HEAD > ../zwrt-src-commit.txt
           echo "$BRANCH" > ../zwrt-src-branch.txt
 
-      - name: Replace feeds mwan3 with nftables port + install feeds
+      - name: Replace feeds mwan3 with nftables port + add Vantage theme + install feeds
         run: |
           set -eux
           cd openwrt
@@ -60,6 +60,10 @@ jobs:
           # from feeds/luci/applications/<app>; under package/thirdparty it must point at the feed
           sed -i 's#include ../../luci.mk#include $(TOPDIR)/feeds/luci/luci.mk#' package/thirdparty/luci-app-mwan3/Makefile
           grep -n 'luci.mk' package/thirdparty/luci-app-mwan3/Makefile
+          # Vantage theme (anothaDev), upstream repo layout: one dir per package
+          rm -rf feeds/luci/themes/luci-theme-vantage package/thirdparty/vantage
+          git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage.git package/thirdparty/vantage
+          ls package/thirdparty/vantage
           ./scripts/feeds install -a
 
       - name: Configure target + packages
@@ -78,18 +82,18 @@ jobs:
           CONFIG_PACKAGE_miniupnpd-nftables=y
           CONFIG_PACKAGE_miniupnpd-iptables=n
           CONFIG_PACKAGE_nftables=y
+          CONFIG_PACKAGE_luci-theme-vantage=y
           CONFIG_IPV6=y
           CONFIG_DEBUG_INFO=n
           EOF
-          # make sure the iptables variants stay out: fw4/nftables only
-          grep -q 'CONFIG_PACKAGE_firewall4=y' .config || echo 'note: firewall4 set by target defaults'
           make defconfig
           echo '=== selected packages ==='
-          grep -E '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3|luci-i18n-mwan3|luci-app-upnp|luci-i18n-upnp|miniupnpd[^=]*|nftables|firewall4|ucode|kmod-nft-core)=' .config | sort
+          grep -E '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3|luci-i18n-mwan3|luci-app-upnp|luci-i18n-upnp|miniupnpd[^=]*|nftables|firewall4|ucode|kmod-nft-core|luci-theme-[^=]*)=' .config | sort
           grep -q '^CONFIG_PACKAGE_mwan3=y' .config || { echo 'ERROR: mwan3 not enabled'; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-mwan3=y' .config || { echo 'ERROR: luci-app-mwan3 not enabled'; exit 1; }
           grep -q '^CONFIG_PACKAGE_miniupnpd-nftables=y' .config || { echo 'ERROR: miniupnpd-nftables not enabled'; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-upnp=y' .config || { echo 'ERROR: luci-app-upnp not enabled'; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y' .config || { echo 'ERROR: luci-theme-vantage not enabled'; exit 1; }
           if grep -q '^CONFIG_PACKAGE_miniupnpd-iptables=y' .config; then echo 'ERROR: iptables variant selected'; exit 1; fi
           cp .config ../build.config
 
@@ -112,8 +116,8 @@ jobs:
           ls -l bin/targets/zte/zx279133/
           MANIFEST=$(ls bin/targets/zte/zx279133/*.manifest | head -n1)
           echo "manifest: $MANIFEST"
-          grep -E '^(mwan3|luci-app-mwan3|miniupnpd-nftables|luci-app-upnp|firewall4|nftables|kmod-nft-core)' "$MANIFEST" || true
-          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4; do
+          grep -E '^(mwan3|luci-app-mwan3|miniupnpd-nftables|luci-app-upnp|firewall4|nftables|kmod-nft-core|luci-theme-vantage)' "$MANIFEST" || true
+          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4 luci-theme-vantage; do
             grep -q "^$p " "$MANIFEST" || { echo "ERROR: $p missing from image"; exit 1; }
           done
           if grep -q '^miniupnpd-iptables ' "$MANIFEST"; then echo 'ERROR: iptables upnp variant in image'; exit 1; fi
@@ -127,8 +131,8 @@ jobs:
           set -eux
           BRANCH=$(cat zwrt-src-branch.txt)
           SHA=$(cat zwrt-src-commit.txt)
-          TAG="f7005mv3-mwan3-upnp-${BRANCH}-$(date +%Y%m%d)-${{ github.run_number }}"
-          NOTES=$(printf 'ZWRT F7005MV3 + nftables mwan3 3.6.12 + UPnP (miniupnpd-nftables)\nsource branch: %s\nsource commit: %s\nrun: %s\n' \
+          TAG="f7005mv3-mwan3-upnp-vantage-${BRANCH}-$(date +%Y%m%d)-${{ github.run_number }}"
+          NOTES=$(printf 'ZWRT F7005MV3 + nftables mwan3 3.6.12 + UPnP (miniupnpd-nftables) + Vantage theme\nsource branch: %s\nsource commit: %s\nrun: %s\n' \
             "$BRANCH" "$SHA" "${{ github.run_id }}")
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
