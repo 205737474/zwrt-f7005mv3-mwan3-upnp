@@ -52,6 +52,24 @@ jobs:
             test -f package/thirdparty/$p/Makefile
             grep -m1 PKG_VERSION package/thirdparty/$p/Makefile
           done
+          cat > package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan <<'UCI'
+          #!/bin/sh
+          uci -q set luci.themes.Maofan=/luci-static/maofan
+          uci -q set luci.main.mediaurlbase=/luci-static/maofan
+          uci commit luci
+          exit 0
+          UCI
+          chmod 755 package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan
+          python3 - <<'PYEOF'
+          p = 'feeds/luci/modules/luci-base/root/etc/config/luci'
+          s = open(p).read()
+          s = s.replace('option mediaurlbase /luci-static/bootstrap', 'option mediaurlbase /luci-static/maofan')
+          if 'option Maofan /luci-static/maofan' not in s:
+              s = s.replace('config internal themes', 'config internal themes\n\toption Maofan /luci-static/maofan')
+          open(p, 'w').write(s)
+          print(s[:260])
+          assert 'option mediaurlbase /luci-static/maofan' in s
+          PYEOF
           ./scripts/feeds install -a
           find package/feeds -maxdepth 2 -xtype l -delete
           ls -d package/thirdparty/*/
@@ -106,10 +124,13 @@ jobs:
           for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4 luci-theme-maofan luci-app-maofan maofan-data; do
             grep -q ^$p' ' $M || { echo MISSING $p; exit 1; }
           done
+          grep -q 'option mediaurlbase /luci-static/maofan' feeds/luci/modules/luci-base/root/etc/config/luci || { echo MAOFAN_DEFAULT_CFG_FAIL; exit 1; }
+          grep -q 'mediaurlbase=/luci-static/maofan' package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan || { echo MAOFAN_UCI_DEFAULTS_FAIL; exit 1; }
+          echo MAOFAN_IS_DEFAULT_THEME
           sha256sum bin/targets/zte/zx279133/*.bin > firmware.sha256
           TAG=f7005mv3-mwan3-upnp-maofan-$(cat ../branch.txt)-$(date +%Y%m%d)-${{ github.run_number }}
           gh release create $TAG --repo ${{ github.repository }} --title $TAG \
-            --notes "nft mwan3 3.6.12 + miniupnpd-nftables + MaoFan 1.3.0, src $(cat ../commit.txt)" \
+            --notes "nft mwan3 3.6.12 + miniupnpd-nftables + MaoFan 1.3.0 (默认主题，开箱即用), src $(cat ../commit.txt)" \
             bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.manifest \
             bin/targets/zte/zx279133/sha256sums firmware.sha256 ../build.config
 
