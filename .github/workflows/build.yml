@@ -1,13 +1,13 @@
-name: ZWRT F7005MV3 (nft mwan3 + UPnP)
+name: ZWRT F7005MV3 nft-mwan3 UPnP MaoFan
 
 on:
   push:
   workflow_dispatch:
     inputs:
       zwrt_branch:
-        description: 'ZWRT source branch (master or next)'
+        description: ZWRT branch (master or next)
         required: false
-        default: 'next'
+        default: next
 
 permissions:
   contents: write
@@ -21,59 +21,44 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     steps:
-      - name: Free disk space
+      - name: Prepare toolchain
         run: |
           set -x
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache || true
-          sudo apt-get clean || true
-          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget libelf-dev ca-certificates
+          echo APT_OK
 
-      - name: Install build dependencies
-        run: |
-          set -o pipefail
-          set -x
-          sudo apt-get update -qq 2>&1 | tee apt.log
-          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
-            gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget \
-            libelf-dev ca-certificates 2>&1 | tee -a apt.log
-          echo "APT OK"
-
-      - name: Fetch ZWRT source
-        run: |
-          set -o pipefail
-          set -x
-          BRANCH="${{ inputs.zwrt_branch }}"
-          if [ -z "$BRANCH" ]; then BRANCH="next"; fi
-          echo "ZWRT branch: $BRANCH"
-          git clone --depth 1 --branch "$BRANCH" https://github.com/fxfall/ZWRT.git openwrt 2>&1 | tee clone.log
-          cd openwrt
-          git log -1 --format='%H %ci %s'
-          git rev-parse HEAD > ../zwrt-src-commit.txt
-          echo "$BRANCH" > ../zwrt-src-branch.txt
-
-      - name: Swap in nft mwan3, install feeds
+      - name: Fetch source and swap packages
         run: |
           set -eux
-          set -o pipefail
+          BRANCH='${{ inputs.zwrt_branch }}'
+          if [ -z $BRANCH ]; then BRANCH=next; fi
+          git clone --depth 1 --branch $BRANCH https://github.com/fxfall/ZWRT.git openwrt 2>&1 | tee clone.log
           cd openwrt
-          ./scripts/feeds update -a 2>&1 | tee ../feeds-update.log
+          echo $BRANCH > ../branch.txt
+          git rev-parse HEAD > ../commit.txt
+          ./scripts/feeds update -a
           ./scripts/feeds uninstall mwan3 luci-app-mwan3 || true
           rm -rf feeds/packages/net/mwan3 feeds/luci/applications/luci-app-mwan3
           mkdir -p package/thirdparty
           git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/mwan3.git package/thirdparty/mwan3
           git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/luci-app-mwan3.git package/thirdparty/luci-app-mwan3
           sed -i 's#include ../../luci.mk#include $(TOPDIR)/feeds/luci/luci.mk#' package/thirdparty/luci-app-mwan3/Makefile
-          grep -n 'luci.mk' package/thirdparty/luci-app-mwan3/Makefile
-          grep -n 'PKG_VERSION' package/thirdparty/mwan3/Makefile
-          ./scripts/feeds install -a 2>&1 | tee ../feeds-install.log
-          if [ -d package/feeds ]; then find package/feeds -maxdepth 2 -xtype l -delete; fi
-          ls -d package/thirdparty/*/ | sort
+          grep -n PKG_VERSION package/thirdparty/mwan3/Makefile
+          git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan
+          for p in luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+            cp -a /tmp/maofan/packages/$p package/thirdparty/$p
+            test -f package/thirdparty/$p/Makefile
+            grep -m1 PKG_VERSION package/thirdparty/$p/Makefile
+          done
+          ./scripts/feeds install -a
+          find package/feeds -maxdepth 2 -xtype l -delete
+          ls -d package/thirdparty/*/
 
-      - name: Configure target and package set
+      - name: Configure
         run: |
           set -eux
-          set -o pipefail
           cd openwrt
           cat > .config <<'EOF'
           CONFIG_TARGET_zte=y
@@ -86,76 +71,53 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
           CONFIG_PACKAGE_miniupnpd-nftables=y
           CONFIG_PACKAGE_miniupnpd-iptables=n
+          CONFIG_PACKAGE_luci-theme-maofan=y
+          CONFIG_PACKAGE_luci-app-maofan=y
+          CONFIG_PACKAGE_maofan-data=y
+          CONFIG_PACKAGE_maofan-stun=y
           CONFIG_IPV6=y
           CONFIG_DEBUG_INFO=n
           EOF
-          make defconfig 2>&1 | tee ../defconfig.log
-          echo '=== selected ==='
-          grep -E '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3|luci-app-upnp|miniupnpd[^=]*|nftables|firewall4)=' .config | sort || true
-          MISSING=""
-          for p in mwan3 luci-app-mwan3 luci-app-upnp miniupnpd-nftables; do
-            if ! grep -q "^CONFIG_PACKAGE_$p=y" .config; then MISSING="$MISSING $p"; fi
+          make defconfig 2>&1 | tail -n 5
+          MISSING=
+          for p in mwan3 luci-app-mwan3 luci-app-upnp miniupnpd-nftables luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+            if ! grep -q ^CONFIG_PACKAGE_$p=y .config; then MISSING=$MISSING' '$p; fi
           done
-          if [ -n "$MISSING" ]; then echo "ERROR: not enabled:$MISSING"; grep -iE 'upnp|mwan3' .config | sort; exit 1; fi
-          if grep -q '^CONFIG_PACKAGE_miniupnpd-iptables=y' .config; then echo 'ERROR: iptables upnp variant selected'; exit 1; fi
-          grep -q '^CONFIG_PACKAGE_firewall4=y' .config || echo 'WARN: firewall4 not explicitly set'
-          echo 'ALL REQUIRED PACKAGES ENABLED'
+          if [ -n "$MISSING" ]; then echo MISSING:$MISSING; exit 1; fi
+          if grep -q ^CONFIG_PACKAGE_miniupnpd-iptables=y .config; then echo BAD iptables upnp; exit 1; fi
           cp .config ../build.config
+          echo CONFIG_OK
 
-      - name: Download sources
+      - name: Build
         run: |
           set -o pipefail
           cd openwrt
-          make download -j$(nproc) 2>&1 | tee ../download.log | tail -n 60
+          make -j$(nproc) V=s 2>&1 | tee ../build.log | tail -n 150
 
-      - name: Build firmware
-        run: |
-          set -o pipefail
-          cd openwrt
-          make -j$(nproc) V=s 2>&1 | tee ../build.log | tail -n 200
-
-      - name: Verify image contents
-        run: |
-          set -eux
-          cd openwrt
-          ls -l bin/targets/zte/zx279133/
-          MANIFEST=$(ls bin/targets/zte/zx279133/*.manifest | head -n1)
-          echo "manifest: $MANIFEST"
-          grep -E '^(mwan3|luci-app-mwan3|miniupnpd-nftables|luci-app-upnp|firewall4|nftables)' "$MANIFEST" || true
-          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4; do
-            grep -q "^$p " "$MANIFEST" || { echo "ERROR: $p missing from image"; exit 1; }
-          done
-          if grep -q '^miniupnpd-iptables '"$MANIFEST"; then echo 'ERROR: iptables upnp variant in image'; exit 1; fi
-          sha256sum bin/targets/zte/zx279133/*.bin > firmware.sha256
-
-      - name: Publish release
+      - name: Verify and publish
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          BRANCH=$(cat zwrt-src-branch.txt)
-          SHA=$(cat zwrt-src-commit.txt)
-          TAG="f7005mv3-mwan3-upnp-${BRANCH}-$(date +%Y%m%d)-${{ github.run_number }}"
-          NOTES=$(printf 'ZWRT F7005MV3 (ZX279133)\n- 默认包集（项目 next 分支默认）\n- nftables mwan3 3.6.12 (dl12345 openwrt-25.12)，替换 feeds 旧版 2.12.x\n- UPnP: miniupnpd-nftables (iptables 变体已排除)\n- firewall4 + nftables (新版防火墙)\nsource: %s@%s\nrun: %s\n' "$BRANCH" "$SHA" "${{ github.run_id }}")
-          gh release create "$TAG" \
-            --repo "${{ github.repository }}" \
-            --title "$TAG" \
-            --notes "$NOTES" \
-            openwrt/bin/targets/zte/zx279133/*.bin \
-            openwrt/bin/targets/zte/zx279133/*.manifest \
-            openwrt/bin/targets/zte/zx279133/sha256sums \
-            openwrt/firmware.sha256 \
-            build.config
+          cd openwrt
+          M=$(ls bin/targets/zte/zx279133/*.manifest | head -n1)
+          echo manifest:$M
+          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4 luci-theme-maofan luci-app-maofan maofan-data; do
+            grep -q ^$p' ' $M || { echo MISSING $p; exit 1; }
+          done
+          sha256sum bin/targets/zte/zx279133/*.bin > firmware.sha256
+          TAG=f7005mv3-mwan3-upnp-maofan-$(cat ../branch.txt)-$(date +%Y%m%d)-${{ github.run_number }}
+          gh release create $TAG --repo ${{ github.repository }} --title $TAG \
+            --notes "nft mwan3 3.6.12 + miniupnpd-nftables + MaoFan 1.3.0, src $(cat ../commit.txt)" \
+            bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.manifest \
+            bin/targets/zte/zx279133/sha256sums firmware.sha256 ../build.config
 
-      - name: Publish failure logs
+      - name: Failure logs
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -x
-          ls -la
-          tar czf failure-logs.tgz *.log 2>/dev/null || true
-          TAG="failed-$(date +%Y%m%d)-${{ github.run_number }}"
-          gh release create "$TAG" --repo "${{ github.repository }}" --title "$TAG" \
-            --notes 'build failed, see failure-logs.tgz' failure-logs.tgz 2>/dev/null || true
+          tar czf logs.tgz *.log 2>/dev/null || true
+          gh release create failed-$(date +%Y%m%d)-${{ github.run_number }} --repo ${{ github.repository }} --notes failed logs.tgz 2>/dev/null || true
