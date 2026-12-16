@@ -1,9 +1,13 @@
 name: ZWRT F7005MV3 nft-mwan3 UPnP MaoFan
 
-# 暂停自动编译：等待用户指示后再恢复（恢复时把本文件换回构建脚本）
 on:
   push:
   workflow_dispatch:
+    inputs:
+      zwrt_branch:
+        description: ZWRT branch (master or next)
+        required: false
+        default: next
 
 permissions:
   contents: write
@@ -14,7 +18,127 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ false }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 350
     steps:
-      - run: echo "build paused - waiting for user instruction"
+      - name: Prepare toolchain
+        run: |
+          set -x
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget libelf-dev ca-certificates
+          echo APT_OK
+
+      - name: Fetch source and swap packages
+        run: |
+          set -eux
+          BRANCH='${{ inputs.zwrt_branch }}'
+          if [ -z $BRANCH ]; then BRANCH=next; fi
+          git clone --depth 1 --branch $BRANCH https://github.com/fxfall/ZWRT.git openwrt 2>&1 | tee clone.log
+          cd openwrt
+          echo $BRANCH > ../branch.txt
+          git rev-parse HEAD > ../commit.txt
+          ./scripts/feeds update -a
+          ./scripts/feeds uninstall mwan3 luci-app-mwan3 || true
+          rm -rf feeds/packages/net/mwan3 feeds/luci/applications/luci-app-mwan3
+          mkdir -p package/thirdparty
+          git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/mwan3.git package/thirdparty/mwan3
+          git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/luci-app-mwan3.git package/thirdparty/luci-app-mwan3
+          sed -i 's#include ../../luci.mk#include $(TOPDIR)/feeds/luci/luci.mk#' package/thirdparty/luci-app-mwan3/Makefile
+          grep -n PKG_VERSION package/thirdparty/mwan3/Makefile
+          git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan
+          for p in luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+            cp -a /tmp/maofan/packages/$p package/thirdparty/$p
+            test -f package/thirdparty/$p/Makefile
+            grep -m1 PKG_VERSION package/thirdparty/$p/Makefile
+          done
+          cat > package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan <<'UCI'
+          #!/bin/sh
+          uci -q set luci.themes.Maofan=/luci-static/maofan
+          uci -q set luci.main.mediaurlbase=/luci-static/maofan
+          uci commit luci
+          exit 0
+          UCI
+          chmod 755 package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan
+          python3 - <<'PYEOF'
+          p = 'feeds/luci/modules/luci-base/root/etc/config/luci'
+          s = open(p).read()
+          s = s.replace('option mediaurlbase /luci-static/bootstrap', 'option mediaurlbase /luci-static/maofan')
+          if 'option Maofan /luci-static/maofan' not in s:
+              s = s.replace('config internal themes', 'config internal themes\n\toption Maofan /luci-static/maofan')
+          open(p, 'w').write(s)
+          print(s[:260])
+          assert 'option mediaurlbase /luci-static/maofan' in s
+          PYEOF
+          ./scripts/feeds install -a
+          find package/feeds -maxdepth 2 -xtype l -delete
+          ls -d package/thirdparty/*/
+
+      - name: Configure
+        run: |
+          set -eux
+          cd openwrt
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+          CONFIG_PACKAGE_mwan3=y
+          CONFIG_PACKAGE_luci-app-mwan3=y
+          CONFIG_PACKAGE_luci-i18n-mwan3-zh-cn=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+          CONFIG_PACKAGE_miniupnpd-nftables=y
+          CONFIG_PACKAGE_miniupnpd-iptables=n
+          CONFIG_PACKAGE_luci-theme-maofan=y
+          CONFIG_PACKAGE_luci-app-maofan=y
+          CONFIG_PACKAGE_maofan-data=y
+          CONFIG_PACKAGE_maofan-stun=y
+          CONFIG_IPV6=y
+          CONFIG_DEBUG_INFO=n
+          EOF
+          make defconfig 2>&1 | tail -n 5
+          MISSING=
+          for p in mwan3 luci-app-mwan3 luci-app-upnp miniupnpd-nftables luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+            if ! grep -q ^CONFIG_PACKAGE_$p=y .config; then MISSING=$MISSING' '$p; fi
+          done
+          if [ -n "$MISSING" ]; then echo MISSING:$MISSING; exit 1; fi
+          if grep -q ^CONFIG_PACKAGE_miniupnpd-iptables=y .config; then echo BAD iptables upnp; exit 1; fi
+          cp .config ../build.config
+          echo CONFIG_OK
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cd openwrt
+          make -j$(nproc) V=s 2>&1 | tee ../build.log | tail -n 150
+
+      - name: Verify and publish
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          cd openwrt
+          M=$(ls bin/targets/zte/zx279133/*.manifest | head -n1)
+          echo manifest:$M
+          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4 luci-theme-maofan luci-app-maofan maofan-data; do
+            grep -q ^$p' ' $M || { echo MISSING $p; exit 1; }
+          done
+          grep -q 'option mediaurlbase /luci-static/maofan' feeds/luci/modules/luci-base/root/etc/config/luci || { echo MAOFAN_DEFAULT_CFG_FAIL; exit 1; }
+          grep -q 'mediaurlbase=/luci-static/maofan' package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan || { echo MAOFAN_UCI_DEFAULTS_FAIL; exit 1; }
+          echo MAOFAN_IS_DEFAULT_THEME
+          sha256sum bin/targets/zte/zx279133/*.bin > firmware.sha256
+          TAG=f7005mv3-mwan3-upnp-maofan-$(cat ../branch.txt)-$(date +%Y%m%d)-${{ github.run_number }}
+          gh release create $TAG --repo ${{ github.repository }} --title $TAG \
+            --notes "nft mwan3 3.6.12 + miniupnpd-nftables + MaoFan 1.3.0 (默认主题，开箱即用), src $(cat ../commit.txt)" \
+            bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.manifest \
+            bin/targets/zte/zx279133/sha256sums firmware.sha256 ../build.config
+
+      - name: Failure logs
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          tar czf logs.tgz *.log 2>/dev/null || true
+          gh release create failed-$(date +%Y%m%d)-${{ github.run_number }} --repo ${{ github.repository }} --notes failed logs.tgz 2>/dev/null || true
