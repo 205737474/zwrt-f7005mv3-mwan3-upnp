@@ -142,3 +142,5 @@ jobs:
           set -x
           tar czf logs.tgz *.log 2>/dev/null || true
           gh release create failed-$(date +%Y%m%d)-${{ github.run_number }} --repo ${{ github.repository }} --notes failed logs.tgz 2>/dev/null || true
+
+# rebuild trigger 2026-12-18 (latest next: 7ed52d73)
