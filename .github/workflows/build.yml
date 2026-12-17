@@ -52,14 +52,20 @@ jobs:
             test -f package/thirdparty/$p/Makefile
             grep -m1 PKG_VERSION package/thirdparty/$p/Makefile
           done
-          cat > package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan <<'UCI'
+          TDU=package/thirdparty/luci-theme-maofan/root/etc/uci-defaults
+          cat > $TDU/30-luci-theme-maofan <<'UCI'
           #!/bin/sh
           uci -q set luci.themes.Maofan=/luci-static/maofan
           uci -q set luci.main.mediaurlbase=/luci-static/maofan
           uci commit luci
           exit 0
           UCI
-          chmod 755 package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan
+          chmod 755 $TDU/30-luci-theme-maofan
+          # 新版 target base-files(99-zx279133-theme) 与 luci-theme-design(30_luci-theme-design) 会把主题改成 design，
+          # 这里放一个排序在最后的脚本，确保最终媒体目录仍是 maofan
+          cp $TDU/30-luci-theme-maofan $TDU/zz-luci-theme-maofan
+          chmod 755 $TDU/zz-luci-theme-maofan
+          ls -l $TDU
           python3 - <<'PYEOF'
           p = 'feeds/luci/modules/luci-base/root/etc/config/luci'
           s = open(p).read()
@@ -125,7 +131,10 @@ jobs:
             grep -q ^$p' ' $M || { echo MISSING $p; exit 1; }
           done
           grep -q 'option mediaurlbase /luci-static/maofan' feeds/luci/modules/luci-base/root/etc/config/luci || { echo MAOFAN_DEFAULT_CFG_FAIL; exit 1; }
-          grep -q 'mediaurlbase=/luci-static/maofan' package/thirdparty/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan || { echo MAOFAN_UCI_DEFAULTS_FAIL; exit 1; }
+          TDU=package/thirdparty/luci-theme-maofan/root/etc/uci-defaults
+          grep -q 'mediaurlbase=/luci-static/maofan' $TDU/30-luci-theme-maofan || { echo MAOFAN_UCI_DEFAULTS_FAIL; exit 1; }
+          grep -q 'mediaurlbase=/luci-static/maofan' $TDU/zz-luci-theme-maofan || { echo MAOFAN_ZZ_UCI_DEFAULTS_FAIL; exit 1; }
+          test "$(ls $TDU | tail -n1)" = "zz-luci-theme-maofan" || { echo MAOFAN_NOT_LAST_UCI_DEFAULTS; exit 1; }
           echo MAOFAN_IS_DEFAULT_THEME
           sha256sum bin/targets/zte/zx279133/*.bin > firmware.sha256
           TAG=f7005mv3-mwan3-upnp-maofan-$(cat ../branch.txt)-$(date +%Y%m%d)-${{ github.run_number }}
@@ -144,3 +153,4 @@ jobs:
           gh release create failed-$(date +%Y%m%d)-${{ github.run_number }} --repo ${{ github.repository }} --notes failed logs.tgz 2>/dev/null || true
 
 # rebuild trigger 2026-12-18 (latest next: 7ed52d73)
+# rebuild trigger 2026-12-18 #16: zz-luci-theme-maofan sorted last so MaoFan stays default over design
