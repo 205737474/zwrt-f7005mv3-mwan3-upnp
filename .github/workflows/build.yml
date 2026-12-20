@@ -155,3 +155,4 @@ jobs:
 # rebuild trigger 2026-12-18 (latest next: 7ed52d73)
 # rebuild trigger 2026-12-18 #16: zz-luci-theme-maofan sorted last so MaoFan stays default over design
 # rebuild trigger 2026-12-19 #17: next@18b484bb
+# rebuild trigger 2026-12-21: next@c0cdf5d6
