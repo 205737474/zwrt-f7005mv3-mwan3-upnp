@@ -1,147 +1,245 @@
-name: ZWRT F7005MV3 nft-mwan3 UPnP MaoFan
+name: ZWRT F7615MV3 Mesh (ZMesh + ZTE)
 
 on:
   push:
   workflow_dispatch:
     inputs:
-      zwrt_branch:
-        description: ZWRT branch (master or next)
+      zwrt_ref:
+        description: ZWRT commit SHA or branch
         required: false
-        default: next
+        default: 2160be0eda980bd2a0a65b8e88df69c853af331c
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-f7615mv3-mesh-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  ZWRT_REF: ${{ inputs.zwrt_ref || '2160be0eda980bd2a0a65b8e88df69c853af331c' }}
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     steps:
-      - name: Prepare toolchain
+      - name: Free disk space
         run: |
           set -x
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget libelf-dev ca-certificates
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup || true
+          sudo apt-get clean || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -o pipefail
+          set -x
+          sudo apt-get update -qq 2>&1 | tee apt.log
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zip zlib1g-dev file wget \
+            libelf-dev ca-certificates 2>&1 | tee -a apt.log
           echo APT_OK
 
-      - name: Fetch source and swap packages
+      - name: Fetch ZWRT source
         run: |
           set -eux
-          BRANCH='${{ inputs.zwrt_branch }}'
-          if [ -z $BRANCH ]; then BRANCH=next; fi
-          git clone --depth 1 --branch $BRANCH https://github.com/fxfall/ZWRT.git openwrt 2>&1 | tee clone.log
+          mkdir openwrt
           cd openwrt
-          echo $BRANCH > ../branch.txt
+          git init -q
+          git remote add origin https://github.com/fxfall/ZWRT.git
+          git fetch --depth 1 origin "$ZWRT_REF" 2>&1 | tee ../clone.log
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %ci %s'
           git rev-parse HEAD > ../commit.txt
-          ./scripts/feeds update -a
-          ./scripts/feeds uninstall mwan3 luci-app-mwan3 || true
-          rm -rf feeds/packages/net/mwan3 feeds/luci/applications/luci-app-mwan3
-          mkdir -p package/thirdparty
-          git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/mwan3.git package/thirdparty/mwan3
-          git clone -b openwrt-25.12 --depth 1 https://github.com/dl12345/luci-app-mwan3.git package/thirdparty/luci-app-mwan3
-          sed -i 's#include ../../luci.mk#include $(TOPDIR)/feeds/luci/luci.mk#' package/thirdparty/luci-app-mwan3/Makefile
-          grep -n PKG_VERSION package/thirdparty/mwan3/Makefile
-          git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan
-          for p in luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
-            cp -a /tmp/maofan/packages/$p package/thirdparty/$p
-            test -f package/thirdparty/$p/Makefile
-            grep -m1 PKG_VERSION package/thirdparty/$p/Makefile
-          done
-          TDU=package/thirdparty/luci-theme-maofan/root/etc/uci-defaults
-          cat > $TDU/30-luci-theme-maofan <<'UCI'
-          #!/bin/sh
-          uci -q set luci.themes.Maofan=/luci-static/maofan
-          uci -q set luci.main.mediaurlbase=/luci-static/maofan
-          uci commit luci
-          exit 0
-          UCI
-          chmod 755 $TDU/30-luci-theme-maofan
-          # 新版 target base-files(99-zx279133-theme) 与 luci-theme-design(30_luci-theme-design) 会把主题改成 design，
-          # 这里放一个排序在最后的脚本，确保最终媒体目录仍是 maofan
-          cp $TDU/30-luci-theme-maofan $TDU/zz-luci-theme-maofan
-          chmod 755 $TDU/zz-luci-theme-maofan
-          ls -l $TDU
-          python3 - <<'PYEOF'
-          p = 'feeds/luci/modules/luci-base/root/etc/config/luci'
-          s = open(p).read()
-          s = s.replace('option mediaurlbase /luci-static/bootstrap', 'option mediaurlbase /luci-static/maofan')
-          if 'option Maofan /luci-static/maofan' not in s:
-              s = s.replace('config internal themes', 'config internal themes\n\toption Maofan /luci-static/maofan')
-          open(p, 'w').write(s)
-          print(s[:260])
-          assert 'option mediaurlbase /luci-static/maofan' in s
-          PYEOF
-          ./scripts/feeds install -a
-          find package/feeds -maxdepth 2 -xtype l -delete
-          ls -d package/thirdparty/*/
 
-      - name: Configure
+      - name: Install feeds
         run: |
           set -eux
+          set -o pipefail
+          cd openwrt
+          ./scripts/feeds update -a 2>&1 | tee ../feeds-update.log | tail -n 20
+          ./scripts/feeds install -a 2>&1 | tee ../feeds-install.log | tail -n 20
+          find package/feeds -maxdepth 2 -xtype l -delete
+          test -f package/fxfall/zmesh/luci-app-zmesh/Makefile
+          test -f package/fxfall/zmesh/zmesh/Makefile
+          test -f package/fxfall/zmesh-agent/zmesh-agent/Makefile
+          test -f package/fxfall/zmesh-backhaul/Makefile
+          echo MESH_PACKAGES_PRESENT
+
+      - name: Configure target and packages
+        run: |
+          set -eux
+          set -o pipefail
           cd openwrt
           cat > .config <<'EOF'
           CONFIG_TARGET_zte=y
           CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
-          CONFIG_PACKAGE_mwan3=y
-          CONFIG_PACKAGE_luci-app-mwan3=y
-          CONFIG_PACKAGE_luci-i18n-mwan3-zh-cn=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7615mv3=y
+          CONFIG_TARGET_MULTI_PROFILE=n
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=n
+          CONFIG_IPV6=y
+          CONFIG_DEVEL=y
+          CONFIG_AUTOREMOVE=y
+          # CONFIG_KERNEL_DEBUG_INFO is not set
+          CONFIG_PACKAGE_firewall4=y
+          # CONFIG_PACKAGE_firewall is not set
+          CONFIG_PACKAGE_luci-app-fwupdate=y
+          CONFIG_PACKAGE_luci-i18n-fwupdate-zh-cn=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
           CONFIG_PACKAGE_luci-app-upnp=y
           CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
           CONFIG_PACKAGE_miniupnpd-nftables=y
-          CONFIG_PACKAGE_miniupnpd-iptables=n
-          CONFIG_PACKAGE_luci-theme-maofan=y
-          CONFIG_PACKAGE_luci-app-maofan=y
-          CONFIG_PACKAGE_maofan-data=y
-          CONFIG_PACKAGE_maofan-stun=y
-          CONFIG_IPV6=y
-          CONFIG_DEBUG_INFO=n
+          CONFIG_PACKAGE_luci-app-wol=y
+          CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y
+          CONFIG_PACKAGE_luci-app-zte-iptv=y
+          CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=y
+          CONFIG_PACKAGE_luci-app-flowproxy=y
+          CONFIG_PACKAGE_luci-i18n-flowproxy-zh-cn=y
+          CONFIG_PACKAGE_iperf3=y
+          CONFIG_PACKAGE_tcpdump=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_nano=y
+          CONFIG_PACKAGE_rsync=y
+          # ZMesh controller + LuCI (full protocol suite incl. zte_oem & RoomPON)
+          CONFIG_PACKAGE_luci-app-zmesh=y
+          CONFIG_PACKAGE_luci-i18n-zmesh-zh-cn=y
+          CONFIG_PACKAGE_zmeshd=y
+          CONFIG_PACKAGE_zmeshd-ir=y
+          CONFIG_PACKAGE_zmesh-ctl=y
+          CONFIG_ZMESH_BUILD_FULL=y
+          CONFIG_ZMESH_ENABLE_DLOPEN=y
+          CONFIG_ZMESH_ZTE_ROOMPON=y
+          # 802.11s wireless backhaul helper and ZWRT slave micro-agent
+          CONFIG_PACKAGE_zmesh-backhaul=y
+          CONFIG_PACKAGE_zmesh-agent=y
+          CONFIG_ZMESH_AGENT_MOD_ZWRT=y
+          # CONFIG_ZMESH_AGENT_MOD_QWRT is not set
+          # Keep the target's stock EasyMesh packages as well
+          CONFIG_PACKAGE_prplmesh=y
+          CONFIG_PACKAGE_prplmesh-helper=y
           EOF
-          make defconfig 2>&1 | tail -n 5
+          make defconfig 2>&1 | tee ../defconfig.log | tail -n 20
+          echo '=== mesh config ==='
+          grep -E '^CONFIG_(PACKAGE_(luci-app-zmesh|luci-i18n-zmesh-zh-cn|zmeshd|zmeshd-ir|zmesh-ctl|zmesh-backhaul|zmesh-agent|prplmesh|prplmesh-helper|firewall4|luci-theme-design|luci-app-upnp|miniupnpd-nftables)|ZMESH_)=' .config | sort
           MISSING=
-          for p in mwan3 luci-app-mwan3 luci-app-upnp miniupnpd-nftables luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
-            if ! grep -q ^CONFIG_PACKAGE_$p=y .config; then MISSING=$MISSING' '$p; fi
+          for p in luci-app-zmesh luci-i18n-zmesh-zh-cn zmeshd zmeshd-ir zmesh-ctl zmesh-backhaul zmesh-agent prplmesh prplmesh-helper firewall4; do
+            if ! grep -q "^CONFIG_PACKAGE_$p=y" .config; then MISSING="$MISSING $p"; fi
           done
-          if [ -n "$MISSING" ]; then echo MISSING:$MISSING; exit 1; fi
-          if grep -q ^CONFIG_PACKAGE_miniupnpd-iptables=y .config; then echo BAD iptables upnp; exit 1; fi
+          for c in ZMESH_BUILD_FULL ZMESH_ZTE_ROOMPON ZMESH_AGENT_MOD_ZWRT; do
+            if ! grep -q "^CONFIG_$c=y" .config; then MISSING="$MISSING $c"; fi
+          done
+          if [ -n "$MISSING" ]; then echo "ERROR: not enabled:$MISSING"; exit 1; fi
+          if grep -q '^CONFIG_PACKAGE_firewall=y' .config; then echo 'ERROR: legacy firewall selected'; exit 1; fi
           cp .config ../build.config
           echo CONFIG_OK
 
-      - name: Build
+      - name: Download sources
         run: |
           set -o pipefail
           cd openwrt
-          make -j$(nproc) V=s 2>&1 | tee ../build.log | tail -n 150
+          make download -j$(nproc) 2>&1 | tee ../download.log | tail -n 60 || make download -j1 V=s 2>&1 | tee -a ../download.log | tail -n 60
 
-      - name: Verify and publish
+      - name: Build firmware
+        run: |
+          set -o pipefail
+          cd openwrt
+          make -j$(nproc) V=s 2>&1 | tee ../build.log | tail -n 250
+
+      - name: Verify and package
+        run: |
+          set -eux
+          cd openwrt
+          ls -lh bin/targets/zte/zx279133/
+          INITRAMFS=$(ls bin/targets/zte/zx279133/*f7615mv3*initramfs*.itb | head -n1)
+          SYS=$(ls bin/targets/zte/zx279133/*f7615mv3*squashfs-sysupgrade.bin | head -n1)
+          M=$(ls bin/targets/zte/zx279133/*f7615mv3*.manifest | head -n1)
+          echo "initramfs=$INITRAMFS"
+          echo "sysupgrade=$SYS"
+          echo "manifest=$M"
+          for p in luci-app-zmesh luci-i18n-zmesh-zh-cn zmeshd zmeshd-ir zmesh-ctl zmesh-backhaul zmesh-agent prplmesh prplmesh-helper firewall4 miniupnpd-nftables luci-theme-design; do
+            grep -q "^$p " "$M" || { echo "ERROR: package missing from image: $p"; exit 1; }
+          done
+          if grep -q '^firewall ' "$M"; then echo 'ERROR: legacy firewall in image'; exit 1; fi
+          grep -E '^(luci-app-zmesh|zmeshd|zmeshd-ir|zmesh-ctl|zmesh-backhaul|zmesh-agent|prplmesh|prplmesh-helper|firewall4|miniupnpd-nftables) ' "$M"
+          ROOTFS=$(find build_dir -maxdepth 2 -type d -name 'root-*' | head -n1)
+          echo "rootfs=$ROOTFS"
+          test -n "$ROOTFS"
+          for f in usr/sbin/zmeshd usr/sbin/zmesh-agent usr/bin/zmesh-ctl usr/libexec/zmesh-backhaul usr/lib/libzmeshd_ir.so etc/config/zmesh etc/init.d/zmeshd etc/init.d/zmesh-backhaul etc/init.d/zmesh-agent usr/share/luci/menu.d/luci-app-zmesh.json; do
+            test -e "$ROOTFS/$f" || { echo "ERROR: missing /$f in rootfs"; exit 1; }
+          done
+          # Confirm ZTE RoomPON marker built in and full protocol modules linked
+          test -e "$ROOTFS/usr/share/zmesh/roompon" || { echo 'ERROR: RoomPON marker missing'; exit 1; }
+          test -d "$ROOTFS/usr/share/zmesh/profiles" || { echo 'ERROR: profiles dir missing'; exit 1; }
+          sha256sum "$INITRAMFS" "$SYS" > firmware.sha256
+          cat firmware.sha256
+
+          SHORT=$(cat ../commit.txt | cut -c1-8)
+          STAGE="bundle/f7615mv3-zwrt-mesh-$SHORT"
+          mkdir -p "$STAGE/buildinfo"
+          cp "$INITRAMFS" "$STAGE/zwrt-zte-zx279133-zte_f7615mv3-mt76-initramfs.itb"
+          cp "$SYS" "$STAGE/zwrt-zte-zx279133-zte_f7615mv3-mt76-squashfs-sysupgrade.bin"
+          cp "$M" "$STAGE/$SHORT.manifest"
+          cp ../build.config "$STAGE/buildinfo/config.buildinfo"
+          for bi in feeds.buildinfo version.buildinfo profiles.json; do
+            if [ -f "bin/targets/zte/zx279133/$bi" ]; then cp "bin/targets/zte/zx279133/$bi" "$STAGE/buildinfo/$bi"; fi
+          done
+          cat > "$STAGE/README.txt" <<EOF
+          ZWRT Firmware Bundle: ZTE ZXHN F7615MV3 (中国移动 Wi-Fi 6) - ZMesh 组网版
+          ================================================================
+          Target Profile : zte_f7615mv3
+          Wi-Fi Driver   : 开源主线 mac80211 / mt76 驱动 (kmod-mt7915e + kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata)
+          Upstream Branch: next
+          Upstream ZWRT  : $(cat ../commit.txt)
+          Linux Kernel   : 7.3.10
+          Mesh Stack     : ZMesh 1.1.0-r22 + luci-app-zmesh 1.1.0-r12 + zmesh-backhaul 1.0.0 + zmesh-agent 1.2.0-r13
+                 + prplmesh / prplmesh-helper (EasyMesh)
+          Mesh 协议模块  : 全量内置 (EasyMesh / ZTE OEM 00:19:C6 / TP-Link TPDS / ZML2 / ZMesh-Ext / OpenWrt ubus / AiMesh)
+          Tested Status  : 未实测 — 维护者本人仅持有并实测过 ZTE ZXHN F7005MV3 (zte_f7005mv3)，无此真机！
+          
+          Included Firmware Files:
+            - zwrt-zte-zx279133-zte_f7615mv3-mt76-initramfs.itb
+            - zwrt-zte-zx279133-zte_f7615mv3-mt76-squashfs-sysupgrade.bin
+          
+          Mesh 使用提示:
+            1. 刷入后进入 LuCI：「网络 → Mesh 组网」即可配置 ZMesh；默认按原厂保护逻辑保留本机原 Wi-Fi，配置后才会同步。
+            2. 与中兴原厂路由器组网时，在「快速设置」把组网模式选为「ZTE Mesh Compatibility Mode（中兴组网兼容模式）」或使用默认 Hybrid 模式，并可按需打开 zte_acd。
+            3. zmesh-agent 已内置，可作为受控节点；无线回程使用 zmesh-backhaul（802.11s，默认关闭，backhaul_policy=wired，可在高级设置切换为 wireless/auto）。
+            4. 目标固件同时保留原板型默认 prplmesh + prplmesh-helper（默认关闭），可管理标准 EasyMesh 节点。
+          
+          Usage Guide:
+            1. *-initramfs.itb
+               内存引导镜像（不写入闪存），用于 U-Boot Web 恢复/救砖。
+            2. *-squashfs-sysupgrade.bin
+               正式持久化镜像，用于 U-Boot Web 恢复首次刷入，或后续在 LuCI/SSH 日常升级。
+               设备已有 ZWRT 时也可 SSH 执行: sysupgrade -n /tmp/zwrt-zte-zx279133-zte_f7615mv3-mt76-squashfs-sysupgrade.bin
+          
+          Documentation & Safety Redlines:
+            https://github.com/fxfall/ZWRT/blob/next/docs/README.md
+          EOF
+          (cd "$STAGE" && sha256sum zwrt-zte-zx279133-zte_f7615mv3-mt76-initramfs.itb zwrt-zte-zx279133-zte_f7615mv3-mt76-squashfs-sysupgrade.bin > sha256sums.txt)
+          cat "$STAGE/sha256sums.txt"
+          (cd bundle && zip -r "../f7615mv3-zwrt-mesh-$SHORT.zip" "f7615mv3-zwrt-mesh-$SHORT")
+          ls -lh f7615mv3-zwrt-mesh-$SHORT.zip
+          echo "SHORT=$SHORT" >> "$GITHUB_ENV"
+
+      - name: Publish release
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          cd openwrt
-          M=$(ls bin/targets/zte/zx279133/*.manifest | head -n1)
-          echo manifest:$M
-          for p in mwan3 luci-app-mwan3 miniupnpd-nftables luci-app-upnp firewall4 luci-theme-maofan luci-app-maofan maofan-data; do
-            grep -q ^$p' ' $M || { echo MISSING $p; exit 1; }
-          done
-          grep -q 'option mediaurlbase /luci-static/maofan' feeds/luci/modules/luci-base/root/etc/config/luci || { echo MAOFAN_DEFAULT_CFG_FAIL; exit 1; }
-          TDU=package/thirdparty/luci-theme-maofan/root/etc/uci-defaults
-          grep -q 'mediaurlbase=/luci-static/maofan' $TDU/30-luci-theme-maofan || { echo MAOFAN_UCI_DEFAULTS_FAIL; exit 1; }
-          grep -q 'mediaurlbase=/luci-static/maofan' $TDU/zz-luci-theme-maofan || { echo MAOFAN_ZZ_UCI_DEFAULTS_FAIL; exit 1; }
-          test "$(ls $TDU | tail -n1)" = "zz-luci-theme-maofan" || { echo MAOFAN_NOT_LAST_UCI_DEFAULTS; exit 1; }
-          echo MAOFAN_IS_DEFAULT_THEME
-          sha256sum bin/targets/zte/zx279133/*.bin > firmware.sha256
-          TAG=f7005mv3-mwan3-upnp-maofan-$(cat ../branch.txt)-$(date +%Y%m%d)-${{ github.run_number }}
-          gh release create $TAG --repo ${{ github.repository }} --title $TAG \
-            --notes "nft mwan3 3.6.12 + miniupnpd-nftables + MaoFan 1.3.0 (默认主题，开箱即用), src $(cat ../commit.txt)" \
-            bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.manifest \
-            bin/targets/zte/zx279133/sha256sums firmware.sha256 ../build.config
+          SHORT=$(cat openwrt/../commit.txt 2>/dev/null | cut -c1-8 || true)
+          SHORT=$(echo "${SHORT:-unknown}" | head -n1)
+          [ -f "f7615mv3-zwrt-mesh-$SHORT.zip" ] || SHORT=$(ls f7615mv3-zwrt-mesh-*.zip | sed -E 's/^f7615mv3-zwrt-mesh-(.*)\.zip$/\1/' | head -n1)
+          TAG="f7615mv3-mesh-next-$(TZ=Asia/Shanghai date +%Y%m%d)-${{ github.run_number }}"
+          NOTES=$(printf 'ZWRT F7615MV3 ZMesh 组网固件\n- 源码: next@%s\n- ZMesh controller + LuCI + 802.11s backhaul + ZWRT slave agent\n- ZTE Mesh 兼容模式 (zte_oem + RoomPON) 全量内置\n- 保留板型默认 prplmesh/prplmesh-helper 与常用插件\n' "$(cat commit.txt)")
+          gh release create "$TAG" --repo "${{ github.repository }}" --title "$TAG" --notes "$NOTES" \
+            "f7615mv3-zwrt-mesh-$SHORT.zip" openwrt/bin/targets/zte/zx279133/*f7615mv3*.manifest \
+            openwrt/firmware.sha256 build.config
 
       - name: Failure logs
         if: failure()
@@ -149,13 +247,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -x
-          tar czf logs.tgz *.log 2>/dev/null || true
-          gh release create failed-$(date +%Y%m%d)-${{ github.run_number }} --repo ${{ github.repository }} --notes failed logs.tgz 2>/dev/null || true
+          mkdir -p failed
+          for f in apt.log clone.log feeds-update.log feeds-install.log defconfig.log download.log build.log; do
+            [ -f "$f" ] && cp "$f" failed/ || true
+          done
+          tar czf logs.tgz failed 2>/dev/null || true
+          TAG="failed-f7615mv3-mesh-$(TZ=Asia/Shanghai date +%Y%m%d)-${{ github.run_number }}"
+          gh release create "$TAG" --repo "${{ github.repository }}" --title "$TAG" --notes failed logs.tgz 2>/dev/null || true
 
-# rebuild trigger 2026-12-18 (latest next: 7ed52d73)
-# rebuild trigger 2026-12-18 #16: zz-luci-theme-maofan sorted last so MaoFan stays default over design
-# rebuild trigger 2026-12-19 #17: next@18b484bb
-# rebuild trigger 2026-12-21: next@c0cdf5d6
-# rebuild trigger 2026-12-22: next@aa179e08
-# rebuild trigger 2026-12-23: next@0e00fde2
-# rebuild trigger 2026-12-24: next@b1888ecf, maofan 1.3.3
+# F7615MV3 ZMesh build 2026-12-25: next@2160be0e
