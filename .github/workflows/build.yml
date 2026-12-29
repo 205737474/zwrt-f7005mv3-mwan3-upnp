@@ -7,7 +7,7 @@ on:
       zwrt_ref:
         description: ZWRT commit SHA or branch
         required: false
-        default: 2160be0eda980bd2a0a65b8e88df69c853af331c
+        default: 357a899b0bf523a15bd54599cfa7c78432c957d7
 
 permissions:
   contents: write
@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ZWRT_REF: ${{ inputs.zwrt_ref || '2160be0eda980bd2a0a65b8e88df69c853af331c' }}
+  ZWRT_REF: ${{ inputs.zwrt_ref || '357a899b0bf523a15bd54599cfa7c78432c957d7' }}
 
 jobs:
   build:
@@ -215,4 +215,4 @@ jobs:
           tar czf logs.tgz failed 2>/dev/null || true
           gh release create "failed-f7615mv3-mesh-$(TZ=Asia/Shanghai date +%Y%m%d)-${{ github.run_number }}" --repo "${{ github.repository }}" --notes failed logs.tgz 2>/dev/null || true
 
-# F7615MV3 ZMesh 2026-12-25 next@2160be0e
+# F7615MV3 ZMesh 2026-12-29 next@357a899b (zmesh-agent sync 12-29 09:01)
