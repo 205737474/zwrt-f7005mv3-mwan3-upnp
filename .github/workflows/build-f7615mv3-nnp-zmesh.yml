@@ -41,6 +41,19 @@ jobs:
           echo "UPSTREAM_FULL=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           git log -1 --pretty='%h %ci %s'
 
+      - name: Bump firewall4 to latest upstream
+        run: |
+          set -euo pipefail
+          cd /mnt/wrt/repo
+          rm -rf /mnt/wrt/firewall4-upstream
+          git clone --depth 1 https://github.com/openwrt/firewall4.git /mnt/wrt/firewall4-upstream
+          FW4_SHA=$(git -C /mnt/wrt/firewall4-upstream rev-parse HEAD)
+          FW4_DATE=$(git -C /mnt/wrt/firewall4-upstream log -1 --format=%cd --date=format:%Y-%m-%d)
+          sed -i -E "s/^PKG_RELEASE:=.*/PKG_RELEASE:=8/; s/^PKG_SOURCE_DATE:=.*/PKG_SOURCE_DATE:=${FW4_DATE}/; s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=${FW4_SHA}/; /^PKG_MIRROR_HASH:=/d" package/network/config/firewall4/Makefile
+          sed -n '1,22p' package/network/config/firewall4/Makefile
+          echo "FIREWALL4_SHA=${FW4_SHA}" >> "$GITHUB_ENV"
+          echo "FIREWALL4_DATE=${FW4_DATE}" >> "$GITHUB_ENV"
+
       - name: Update and install feeds
         run: |
           set -euo pipefail
@@ -113,14 +126,14 @@ jobs:
           find /mnt/wrt/out -maxdepth 1 -type f -name '*squashfs-sysupgrade.bin' | grep -q . || { echo '::error::sysupgrade image not found'; find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%f\n'; exit 1; }
           find /mnt/wrt/out -maxdepth 1 -type f -name '*initramfs.itb' | grep -q . || { echo '::error::initramfs image not found'; exit 1; }
           cat > /mnt/wrt/out/README.txt <<EOF
-          ZWRT NNP Firmware Bundle: ZTE ZXHN F7615MV3 - ZMesh + UPnP + firewall4 + USB RNDIS
+          ZWRT NNP Firmware Bundle: ZTE ZXHN F7615MV3 - ZMesh + UPnP + latest firewall4 + USB RNDIS
           Target Profile : zte_f7615mv3
           Upstream Branch: nnp
           Upstream ZWRT  : ${UPSTREAM_FULL}
           Build Time     : $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')
           Mesh Stack     : ZMesh + luci-app-zmesh + zmeshd + zmeshd-ir + zmesh-ctl + zmesh-backhaul + zmesh-agent + prplmesh/prplmesh-helper
           UPnP           : luci-app-upnp + miniupnpd-nftables
-          Firewall       : firewall4 + nftables-json + kmod-nft-fullcone + luci-app-firewall
+          Firewall       : firewall4 latest upstream ${FIREWALL4_SHA} (${FIREWALL4_DATE}) + nftables-json + kmod-nft-fullcone + luci-app-firewall
           USB Tethering  : kmod-usb-net-rndis + kmod-usb-net-cdc-ether + kmod-usb-net (ZTE F50 RNDIS)
           Included       : squashfs-sysupgrade.bin (持久化正式镜像) + initramfs.itb (U-Boot 内存引导镜像)
           Notes          : NNP 分支为测试分支；刷机前确认机型匹配并备份原厂固件。
@@ -153,7 +166,7 @@ jobs:
             - Upstream: fxfall/ZWRT@nnp ${{ env.UPSTREAM_FULL }}
             - ZMesh: luci-app-zmesh / zmeshd / zmeshd-ir / zmesh-ctl / zmesh-backhaul / zmesh-agent / prplmesh
             - UPnP: luci-app-upnp / miniupnpd-nftables
-            - Firewall: firewall4 / nftables-json / kmod-nft-fullcone / luci-app-firewall
+            - Firewall: firewall4 upstream ${{ env.FIREWALL4_SHA }} (${{ env.FIREWALL4_DATE }}) / nftables-json / kmod-nft-fullcone / luci-app-firewall
             - USB: kmod-usb-net-rndis / kmod-usb-net-cdc-ether / kmod-usb-net（中兴 F50 RNDIS 共享）
             - 产物: squashfs-sysupgrade.bin + initramfs.itb + SHA256SUMS.txt
           files: /mnt/wrt/F7615MV3_nnp_zmesh_upnp_rndis_*.zip
