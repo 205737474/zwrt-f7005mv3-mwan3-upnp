@@ -94,10 +94,14 @@ jobs:
         run: |
           set -euo pipefail
           cd /mnt/wrt/repo
+          echo '--- target output directory ---'
+          ls -lh bin/targets/zte/zx279133/
           mkdir -p /mnt/wrt/out
           find bin/targets/zte/zx279133 -maxdepth 1 -type f -iname '*f7615mv3*' -exec cp -v -t /mnt/wrt/out {} +
+          echo '--- collected files ---'
           ls -lh /mnt/wrt/out
-          test -f /mnt/wrt/out/immortalwrt-zte-zx279133-zte_f7615mv3-mt76-squashfs-sysupgrade.bin || { echo '::error::sysupgrade image not found'; find /mnt/wrt/out -type f; exit 1; }
+          find /mnt/wrt/out -maxdepth 1 -type f -name '*squashfs-sysupgrade.bin' | grep -q . || { echo '::error::sysupgrade image not found'; find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%f\n'; exit 1; }
+          find /mnt/wrt/out -maxdepth 1 -type f -name '*initramfs.itb' | grep -q . || { echo '::error::initramfs image not found'; exit 1; }
           cat > /mnt/wrt/out/README.txt <<EOF
           ZWRT NNP Firmware Bundle: ZTE ZXHN F7615MV3 - ZMesh 组网版
           Target Profile : zte_f7615mv3
@@ -105,9 +109,9 @@ jobs:
           Upstream ZWRT  : ${UPSTREAM_FULL}
           Build Time     : $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')
           Mesh Stack     : ZMesh + luci-app-zmesh + zmeshd + zmeshd-ir + zmesh-ctl + zmesh-backhaul + zmesh-agent + prplmesh/prplmesh-helper
-          Included       : sysupgrade.bin (持久化正式镜像) + initramfs.itb (U-Boot 内存引导镜像)
+          Included       : squashfs-sysupgrade.bin (持久化正式镜像) + initramfs.itb (U-Boot 内存引导镜像)
           Notes          : NNP 分支为测试分支；刷机前确认机型匹配并备份原厂固件。
-          Flashing       : 已有 ZWRT 可 SSH 执行 sysupgrade -n /tmp/zwrt-zte-zx279133-zte_f7615mv3-mt76-squashfs-sysupgrade.bin
+          Flashing       : 已有 ZWRT 可 SSH 执行 sysupgrade -n /tmp/<squashfs-sysupgrade.bin>
           Source         : https://github.com/fxfall/ZWRT/tree/nnp
           EOF
           cd /mnt/wrt/out
