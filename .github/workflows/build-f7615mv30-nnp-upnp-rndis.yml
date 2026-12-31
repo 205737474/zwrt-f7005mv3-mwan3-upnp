@@ -34,9 +34,12 @@ jobs:
       - name: Clone ZWRT nnp branch
         run: |
           set -euo pipefail
-          git clone --filter=blob:none --no-checkout https://github.com/fxfall/ZWRT.git /mnt/wrt/repo
+          mkdir -p /mnt/wrt/repo
           cd /mnt/wrt/repo
-          git checkout nnp
+          git init -q
+          git remote add origin https://github.com/fxfall/ZWRT.git
+          git fetch --depth 1 origin c4601d55c4c230ecf69dac3117b9405ed37d03e5
+          git checkout -q FETCH_HEAD
           echo "UPSTREAM_SHA=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
           echo "UPSTREAM_FULL=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           git log -1 --pretty='%h %ci %s'
@@ -112,7 +115,7 @@ jobs:
           cat > /mnt/wrt/out/README.txt <<EOF
           ZWRT NNP Firmware Bundle: ZTE ZXHN F7615MV30 - UPnP + firewall4 + USB RNDIS
           Target Profile : zte_f7615mv30
-          Upstream Branch: nnp
+          Upstream Branch: nnp (pinned ${UPSTREAM_SHA})
           Upstream ZWRT  : ${UPSTREAM_FULL}
           Build Time     : $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')
           UPnP           : luci-app-upnp + miniupnpd-nftables
@@ -121,7 +124,7 @@ jobs:
           Included       : squashfs-sysupgrade.bin (持久化正式镜像) + initramfs.itb (U-Boot 内存引导镜像)
           Notes          : NNP 分支为测试分支；刷机前确认机型匹配并备份原厂固件。
           Flashing       : 已有 ZWRT 可 SSH 执行 sysupgrade -n /tmp/<squashfs-sysupgrade.bin>
-          Source         : https://github.com/fxfall/ZWRT/tree/nnp
+          Source         : https://github.com/fxfall/ZWRT/commit/c4601d55c4c230ecf69dac3117b9405ed37d03e5
           EOF
           cd /mnt/wrt/out
           sha256sum * > SHA256SUMS.txt
@@ -146,7 +149,7 @@ jobs:
           name: F7615MV30 nnp UPnP RNDIS ${{ env.UPSTREAM_SHA }}
           body: |
             ZTE ZXHN F7615MV30 ZWRT nnp 分支 + UPnP + firewall4 + USB RNDIS 固件
-            - Upstream: fxfall/ZWRT@nnp ${{ env.UPSTREAM_FULL }}
+            - Upstream: fxfall/ZWRT nnp 最后提交 ${{ env.UPSTREAM_FULL }}（上游 nnp 分支已删除，固定到该提交构建）
             - UPnP: luci-app-upnp / miniupnpd-nftables
             - Firewall: nnp firewall4 (nftables, fullcone patch) / nftables-json / kmod-nft-fullcone / luci-app-firewall
             - USB: kmod-usb-net-rndis / kmod-usb-net-cdc-ether / kmod-usb-net（中兴 F50 RNDIS 共享）
