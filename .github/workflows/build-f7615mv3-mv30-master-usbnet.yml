@@ -1,0 +1,179 @@
+name: Build F7615MV3 MV30 Master USB-Net
+
+on:
+  push:
+    paths:
+      - .github/workflows/build-f7615mv3-mv30-master-usbnet.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: f7615mv3
+            model: F7615MV3
+            profile: zte_f7615mv3
+          - device: f7615mv30
+            model: F7615MV30
+            profile: zte_f7615mv30
+    env:
+      DEVICE: ${{ matrix.device }}
+      MODEL: ${{ matrix.model }}
+      PROFILE: ${{ matrix.profile }}
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/local/.ghcup /usr/share/swift || true
+          sudo mkdir -p /mnt/wrt
+          sudo chown -R "$USER:$USER" /mnt/wrt
+          df -h / /mnt
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -yqq update
+          sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+          sudo apt-get -yqq install ccache zip file zstd dos2unix
+          sudo timedatectl set-timezone Asia/Shanghai
+
+      - name: Clone ZWRT master branch
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout https://github.com/fxfall/ZWRT.git /mnt/wrt/repo
+          cd /mnt/wrt/repo
+          git checkout master
+          echo "UPSTREAM_SHA=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+          echo "UPSTREAM_FULL=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          git log -1 --pretty='%h %ci %s'
+
+      - name: Update and install feeds
+        run: |
+          set -euo pipefail
+          cd /mnt/wrt/repo
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure ${{ matrix.model }} with UPnP firewall4 and USB network drivers
+        run: |
+          set -euo pipefail
+          cd /mnt/wrt/repo
+          cat > .config <<EOF
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE}=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_miniupnpd-nftables=y
+          CONFIG_PACKAGE_firewall4=y
+          CONFIG_PACKAGE_nftables-json=y
+          CONFIG_PACKAGE_kmod-nft-fullcone=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_PACKAGE_kmod-usb-net=y
+          CONFIG_PACKAGE_kmod-usb-net-rndis=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-huawei-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-eem=y
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+          CONFIG_PACKAGE_kmod-usb-net-asix=y
+          CONFIG_PACKAGE_kmod-usb-net-asix-ax88179=y
+          CONFIG_PACKAGE_kmod-usb-net-rtl8152=y
+          CONFIG_PACKAGE_kmod-usb-net-rtl8150=y
+          CONFIG_PACKAGE_kmod-usb-net-smsc95xx=y
+          CONFIG_PACKAGE_kmod-usb-net-aqc111=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          EOF
+          make defconfig
+          for s in CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE} CONFIG_PACKAGE_luci-app-upnp CONFIG_PACKAGE_miniupnpd-nftables CONFIG_PACKAGE_firewall4 CONFIG_PACKAGE_nftables-json CONFIG_PACKAGE_kmod-nft-fullcone CONFIG_PACKAGE_luci-app-firewall CONFIG_PACKAGE_kmod-usb-net CONFIG_PACKAGE_kmod-usb-net-rndis CONFIG_PACKAGE_kmod-usb-net-cdc-ether CONFIG_PACKAGE_kmod-usb-net-cdc-ncm CONFIG_PACKAGE_kmod-usb-net-huawei-cdc-ncm CONFIG_PACKAGE_kmod-usb-net-cdc-mbim CONFIG_PACKAGE_kmod-usb-net-cdc-eem CONFIG_PACKAGE_kmod-usb-net-qmi-wwan CONFIG_PACKAGE_kmod-usb-net-asix CONFIG_PACKAGE_kmod-usb-net-asix-ax88179 CONFIG_PACKAGE_kmod-usb-net-rtl8152 CONFIG_PACKAGE_kmod-usb-net-rtl8150 CONFIG_PACKAGE_kmod-usb-net-smsc95xx CONFIG_PACKAGE_kmod-usb-net-aqc111; do
+            if ! grep -q "^${s}=y" .config; then
+              echo "::error::missing config ${s}"
+              exit 1
+            fi
+          done
+          echo "enabled package configs: $(grep -c '^CONFIG_PACKAGE_.*=y' .config)"
+          grep -E '^CONFIG_PACKAGE_(luci-app-upnp|miniupnpd|firewall4|luci-app-firewall|kmod-usb-net)=' .config
+
+      - name: Download source tarballs
+        run: |
+          set -euo pipefail
+          cd /mnt/wrt/repo
+          make download -j8 V=s
+
+      - name: Build firmware
+        run: |
+          set -euo pipefail
+          cd /mnt/wrt/repo
+          if ! make -j"$(nproc)" V=s > /mnt/wrt/build.log 2>&1; then
+            echo "Parallel build failed; tail of log:"
+            tail -120 /mnt/wrt/build.log
+            echo "Retrying with -j1 ..."
+            make -j1 V=s > /mnt/wrt/build-retry.log 2>&1 || { tail -160 /mnt/wrt/build-retry.log; exit 1; }
+          fi
+          tail -30 /mnt/wrt/build.log || true
+
+      - name: Package outputs
+        run: |
+          set -euo pipefail
+          cd /mnt/wrt/repo
+          echo '--- target output directory ---'
+          ls -lh bin/targets/zte/zx279133/
+          mkdir -p /mnt/wrt/out
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f -iname "*${DEVICE}*" -exec cp -v -t /mnt/wrt/out {} +
+          echo '--- collected files ---'
+          ls -lh /mnt/wrt/out
+          find /mnt/wrt/out -maxdepth 1 -type f -name '*squashfs-sysupgrade.bin' | grep -q . || { echo '::error::sysupgrade image not found'; find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%f\n'; exit 1; }
+          find /mnt/wrt/out -maxdepth 1 -type f -name '*initramfs.itb' | grep -q . || { echo '::error::initramfs image not found'; exit 1; }
+          cat > /mnt/wrt/out/README.txt <<EOF
+          ZWRT Master Stable Firmware Bundle: ZTE ZXHN ${MODEL} - UPnP + firewall4 + Universal USB Networking
+          Target Profile : ${PROFILE}
+          Upstream Branch: master (stable)
+          Upstream ZWRT  : ${UPSTREAM_FULL}
+          Build Time     : $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')
+          UPnP           : luci-app-upnp + miniupnpd-nftables
+          Firewall       : firewall4 (nftables, fullcone patch included) + nftables-json + kmod-nft-fullcone + luci-app-firewall
+          USB Networking : rndis, cdc-ether, cdc-ncm, huawei-cdc-ncm, cdc-mbim, cdc-eem, qmi-wwan, asix, ax88179, rtl8152, rtl8150, smsc95xx, aqc111
+          Included       : squashfs-sysupgrade.bin (持久化正式镜像) + initramfs.itb (U-Boot 内存引导镜像)
+          Notes          : master 为稳定分支；刷机前确认机型匹配并备份原厂固件。
+          Flashing       : 已有 ZWRT 可 SSH 执行 sysupgrade -n /tmp/<squashfs-sysupgrade.bin>
+          Source         : https://github.com/fxfall/ZWRT/tree/master
+          EOF
+          cd /mnt/wrt/out
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd /mnt/wrt/out
+          zip -r "/mnt/wrt/${MODEL}_master_usbnet_${UPSTREAM_SHA}.zip" .
+          ls -lh "/mnt/wrt/${MODEL}_master_usbnet_${UPSTREAM_SHA}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.model }}-master-usbnet-${{ github.run_number }}
+          path: /mnt/wrt/${{ matrix.model }}_master_usbnet_*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ matrix.device }}-master-usbnet-${{ github.run_number }}
+          name: ${{ matrix.model }} Master Stable UPnP USB-Net ${{ env.UPSTREAM_SHA }}
+          body: |
+            ZTE ZXHN ${{ matrix.model }} ZWRT master 稳定分支 + UPnP + firewall4 + 通用 USB 网络驱动固件
+            - Upstream: fxfall/ZWRT@master ${{ env.UPSTREAM_FULL }}
+            - UPnP: luci-app-upnp / miniupnpd-nftables
+            - Firewall: firewall4 (nftables, fullcone patch) / nftables-json / kmod-nft-fullcone / luci-app-firewall
+            - USB Networking: kmod-usb-net + rndis + cdc-ether + cdc-ncm + huawei-cdc-ncm + cdc-mbim + cdc-eem + qmi-wwan + asix + ax88179 + rtl8152 + rtl8150 + smsc95xx + aqc111
+            - 产物: squashfs-sysupgrade.bin + initramfs.itb + SHA256SUMS.txt
+          files: /mnt/wrt/${{ matrix.model }}_master_usbnet_*.zip
+          fail_on_unmatched_files: true
